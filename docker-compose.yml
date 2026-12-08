@@ -1,0 +1,169 @@
+x-hadoop-common: &hadoop-common
+  image: apache/hadoop:3
+  platform: linux/amd64
+  environment:
+    - CORE-SITE.XML_fs.defaultFS=hdfs://namenode:8020
+    - CORE-SITE.XML_hadoop.http.staticuser.user=hadoop
+    - HDFS-SITE.XML_dfs.replication=1
+    - HDFS-SITE.XML_dfs.namenode.rpc-bind-host=0.0.0.0
+    - HDFS-SITE.XML_dfs.namenode.servicerpc-bind-host=0.0.0.0
+    - HDFS-SITE.XML_dfs.namenode.http-bind-host=0.0.0.0
+    - HDFS-SITE.XML_dfs.permissions.enabled=false
+    - YARN-SITE.XML_yarn.resourcemanager.hostname=resourcemanager
+    - YARN-SITE.XML_yarn.resourcemanager.address=resourcemanager:8032
+    - YARN-SITE.XML_yarn.resourcemanager.scheduler.address=resourcemanager:8030
+    - YARN-SITE.XML_yarn.resourcemanager.resource-tracker.address=resourcemanager:8031
+    - YARN-SITE.XML_yarn.nodemanager.aux-services=mapreduce_shuffle
+    - YARN-SITE.XML_yarn.nodemanager.pmem-check-enabled=false
+    - YARN-SITE.XML_yarn.nodemanager.vmem-check-enabled=false
+  networks:
+    - bigdata-net
+
+services:
+  # ---------------- HADOOP (HDFS + YARN) ----------------
+  namenode:
+    <<: *hadoop-common
+    container_name: uas-namenode
+    hostname: namenode
+    command: ["hdfs", "namenode"]
+    ports:
+      - "9870:9870" # HDFS NameNode Web UI
+      - "8020:8020" # HDFS RPC
+    environment:
+      - ENSURE_NAMENODE_DIR=/tmp/hadoop-hadoop/dfs/name
+      - CORE-SITE.XML_fs.defaultFS=hdfs://namenode:8020
+      - CORE-SITE.XML_hadoop.http.staticuser.user=hadoop
+      - HDFS-SITE.XML_dfs.replication=1
+      - HDFS-SITE.XML_dfs.namenode.rpc-bind-host=0.0.0.0
+      - HDFS-SITE.XML_dfs.namenode.servicerpc-bind-host=0.0.0.0
+      - HDFS-SITE.XML_dfs.namenode.http-bind-host=0.0.0.0
+      - HDFS-SITE.XML_dfs.permissions.enabled=false
+    volumes:
+      - namenode_data:/tmp/hadoop-hadoop/dfs/name
+      - ./dataset:/dataset:ro
+
+  datanode:
+    <<: *hadoop-common
+    container_name: uas-datanode
+    hostname: datanode
+    command: ["hdfs", "datanode"]
+    depends_on:
+      - namenode
+    ports:
+      - "9864:9864" # DataNode Web UI
+      - "9866:9866" # DataNode data transfer
+    volumes:
+      - datanode_data:/tmp/hadoop-hadoop/dfs/data
+
+  # Otomatis upload dataset ke HDFS saat pertama kali `docker compose up -d`
+  hdfs-init:
+    <<: *hadoop-common
+    container_name: uas-hdfs-init
+    depends_on:
+      - namenode
+      - datanode
+    restart: "no"
+    volumes:
+      - ./dataset:/dataset:ro
+    command:
+      - /bin/bash
+      - -c
+      - |
+        echo "Menunggu HDFS siap..."
+        until hdfs dfs -ls / >/dev/null 2>&1; do sleep 3; done
+        hdfs dfsadmin -safemode wait
+        hdfs dfs -mkdir -p /user/23031554018/uas/dataset
+        if [ -f /dataset/fraud_detection_credit_card_small.csv ]; then
+          hdfs dfs -put -f /dataset/fraud_detection_credit_card_small.csv /user/23031554018/uas/dataset/
+          echo "Dataset berhasil diupload ke HDFS."
+        else
+          echo "File dataset tidak ditemukan di /dataset."
+        fi
+
+  resourcemanager:
+    <<: *hadoop-common
+    container_name: uas-resourcemanager
+    hostname: resourcemanager
+    command: ["yarn", "resourcemanager"]
+    depends_on:
+      - namenode
+    ports:
+      - "8088:8088" # YARN ResourceManager Web UI
+      - "8032:8032" # YARN RPC
+
+  nodemanager:
+    <<: *hadoop-common
+    container_name: uas-nodemanager
+    hostname: nodemanager
+    command: ["yarn", "nodemanager"]
+    depends_on:
+      - resourcemanager
+    ports:
+      - "8042:8042" # YARN NodeManager Web UI
+
+  # ---------------- APACHE SPARK + JUPYTER ----------------
+  # Menggunakan image yang sama untuk master, worker, dan jupyter
+  # agar versi Python & PySpark dijamin 100% cocok (dan hemat pull image).
+  spark-master:
+    image: quay.io/jupyter/pyspark-notebook:latest
+    container_name: uas-spark-master
+    hostname: spark-master
+    command: ["/usr/local/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+    depends_on:
+      - namenode
+    ports:
+      - "7077:7077" # Spark Master
+      - "8080:8080" # Spark Master Web UI
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+    volumes:
+      - .:/home/jovyan/work
+    networks:
+      - bigdata-net
+
+  spark-worker:
+    image: quay.io/jupyter/pyspark-notebook:latest
+    container_name: uas-spark-worker
+    hostname: spark-worker
+    command: ["/usr/local/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    depends_on:
+      - spark-master
+    ports:
+      - "8081:8081" # Spark Worker Web UI
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2G
+    volumes:
+      - .:/home/jovyan/work
+    networks:
+      - bigdata-net
+
+  jupyter:
+    image: quay.io/jupyter/pyspark-notebook:latest
+    container_name: uas-jupyter
+    hostname: jupyter
+    depends_on:
+      - namenode
+      - spark-master
+    ports:
+      - "8888:8888" # JupyterLab / Notebook (juga bisa dipakai dari IDE via Existing Jupyter Server)
+      - "4040:4040" # Spark Application UI (driver berjalan di container ini)
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - JUPYTER_TOKEN=
+      - SPARK_MASTER=spark://spark-master:7077
+      - HDFS_ADDRESS=hdfs://namenode:8020
+    command: ["start-notebook.py", "--IdentityProvider.token="]
+    volumes:
+      - .:/home/jovyan/work
+    networks:
+      - bigdata-net
+
+volumes:
+  namenode_data:
+  datanode_data:
+
+networks:
+  bigdata-net:
+    driver: bridge
