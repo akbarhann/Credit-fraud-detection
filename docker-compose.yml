@@ -16,6 +16,10 @@ x-hadoop-common: &hadoop-common
     - YARN-SITE.XML_yarn.nodemanager.aux-services=mapreduce_shuffle
     - YARN-SITE.XML_yarn.nodemanager.pmem-check-enabled=false
     - YARN-SITE.XML_yarn.nodemanager.vmem-check-enabled=false
+    - MAPRED-SITE.XML_mapreduce.framework.name=yarn
+    - MAPRED-SITE.XML_yarn.app.mapreduce.am.env=HADOOP_MAPRED_HOME=/opt/hadoop
+    - MAPRED-SITE.XML_mapreduce.map.env=HADOOP_MAPRED_HOME=/opt/hadoop
+    - MAPRED-SITE.XML_mapreduce.reduce.env=HADOOP_MAPRED_HOME=/opt/hadoop
   networks:
     - bigdata-net
 
@@ -73,11 +77,11 @@ services:
         until hdfs dfs -ls / >/dev/null 2>&1; do sleep 3; done
         hdfs dfsadmin -safemode wait
         hdfs dfs -mkdir -p /user/23031554018/uas/dataset
-        if [ -f /dataset/fraud_detection_credit_card_small.csv ]; then
-          hdfs dfs -put -f /dataset/fraud_detection_credit_card_small.csv /user/23031554018/uas/dataset/
+        if [ -f /dataset/fraudTrain.csv ] && [ -f /dataset/fraudTest.csv ]; then
+          hdfs dfs -put -f /dataset/fraudTrain.csv /dataset/fraudTest.csv /user/23031554018/uas/dataset/
           echo "Dataset berhasil diupload ke HDFS."
         else
-          echo "File dataset tidak ditemukan di /dataset."
+          echo "File fraudTrain.csv / fraudTest.csv tidak ditemukan di /dataset."
         fi
 
   resourcemanager:
@@ -90,6 +94,8 @@ services:
     ports:
       - "8088:8088" # YARN ResourceManager Web UI
       - "8032:8032" # YARN RPC
+    volumes:
+      - ./mapreduce:/mapreduce:ro # skrip hadoop streaming
 
   nodemanager:
     <<: *hadoop-common

@@ -8,3 +8,7 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Dataset besar (unduh manual dari Kaggle, lihat README)
+dataset/fraudTrain.csv
+dataset/fraudTest.csv
